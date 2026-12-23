@@ -1151,7 +1151,8 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
 
     // Keep the recovery target until resume succeeds, including across a second
     // disconnect during setup or history loading. Recovery never resends the prompt.
-    const recoverSid = recoverSidRef?.current
+    // A view that already shows a session reopens it: a reconnect never starts a new one.
+    const recoverSid = recoverSidRef?.current ?? getUiState().storedSid ?? getUiState().sid
 
     if (recoverSidRef && recoverSid) {
       void resumeById(recoverSid).then(() => {

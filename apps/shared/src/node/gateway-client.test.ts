@@ -124,3 +124,46 @@ it('puts the source and client options on the session.create frame', async () =>
   FakeSocket.instances = []
   expect(await createdFrame({ source: 'cli', client }, ['source', 'request_id'])).toEqual({ source: 'cli' })
 })
+
+// A stalled peer answers no close handshake: close() leaves the socket CLOSING, and a poll that lands
+// in that window redials first. The drop must still surface as an exit, or the client's owner never
+// records which session to reopen and the next ready starts a new one.
+it('reports a silent drop as an exit even when a request redials before the socket closes', async () => {
+  class StalledSocket extends FakeSocket {
+    override close() {
+      this.readyState = 2
+    }
+  }
+
+  vi.stubGlobal('WebSocket', StalledSocket)
+  const connect = async () => ({ url: 'ws://127.0.0.1:9/api/ws', protocols: [], profile_id: '/home/p', instance_id: 'owner' })
+  const gw = new GatewayClient({ connect })
+  const order: string[] = []
+
+  const becomeReady = async (socket: FakeSocket) => {
+    socket.open()
+    await vi.waitFor(() => expect(socket.sent.some(frame => frame.method === 'runtime.describe')).toBe(true))
+    socket.reply('runtime.describe', { session_create: { sources: ['tui'], parameters: ['request_id', 'source'] } })
+  }
+
+  gw.on('event', (event: { type: string }) => event.type === 'gateway.ready' && order.push('ready'))
+  gw.on('exit', () => order.push('exit'))
+  gw.start()
+  gw.drain()
+  await vi.waitFor(() => expect(FakeSocket.instances).toHaveLength(1))
+  const stalled = FakeSocket.instances[0]!
+
+  await becomeReady(stalled)
+  await vi.waitFor(() => expect(order).toEqual(['ready']))
+
+  ;(gw as unknown as { onHeartbeatFailure(): void }).onHeartbeatFailure()
+  const poll = gw.request('process.list', {}).catch(() => undefined)
+
+  await vi.waitFor(() => expect(FakeSocket.instances).toHaveLength(2))
+  stalled.emit('close', { code: 1006 })
+  await becomeReady(FakeSocket.instances[1]!)
+  await vi.waitFor(() => expect(order.filter(entry => entry === 'ready')).toHaveLength(2))
+  expect(order).toEqual(['ready', 'exit', 'ready'])
+  gw.kill()
+  await poll
+})

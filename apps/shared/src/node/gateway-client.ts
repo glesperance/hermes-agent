@@ -354,11 +354,10 @@ export class GatewayClient extends EventEmitter {
 
     this.lifecycle('[lifecycle] websocket silent drop detected (heartbeat ack timeout); forcing reconnect')
 
-    try {
-      ws.close()
-    } catch {
-      // ignore
-    }
+    // Exit now, not on the close event: a poll that redials while the socket is CLOSING replaces it,
+    // and the late close is then ignored as stale, so nobody records which session to reopen.
+    this.closeGatewaySocket()
+    this.handleTransportExit(1006, this.text('libText.gateway.websocketClosed'), 'disconnected')
   }
 
   private scheduleReconnect() {
